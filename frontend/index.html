@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IA Brain Chat | ChatGPT Mode</title>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600&family=JetBrains+Mono&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --primary: #8b5cf6;
+            --primary-glow: rgba(139, 92, 246, 0.4);
+            --bg: #0b0f1a;
+            --card-bg: rgba(23, 23, 37, 0.8);
+            --user-bubble: #6366f1;
+            --ai-bubble: rgba(255, 255, 255, 0.08);
+            --text: #f1f5f9;
+            --text-dim: #64748b;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'Outfit', sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            height: 100vh;
+            display: flex;
+            background-image: 
+                radial-gradient(circle at 0% 0%, rgba(139, 92, 246, 0.15) 0%, transparent 35%),
+                radial-gradient(circle at 100% 100%, rgba(99, 102, 241, 0.1) 0%, transparent 35%);
+        }
+
+        .dashboard {
+            display: flex;
+            width: 100%;
+            height: 100vh;
+            padding: 20px;
+            gap: 20px;
+        }
+
+        /* Sidebar Stats */
+        .sidebar {
+            width: 350px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+        }
+
+        .glass-card {
+            background: var(--card-bg);
+            backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 24px;
+            padding: 24px;
+        }
+
+        /* Chat Area */
+        .chat-main {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+        }
+
+        .chat-window {
+            flex-grow: 1;
+            overflow-y: auto;
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            scroll-behavior: smooth;
+        }
+
+        .chat-window::-webkit-scrollbar { width: 6px; }
+        .chat-window::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 10px; }
+
+        .msg {
+            max-width: 80%;
+            padding: 12px 18px;
+            border-radius: 18px;
+            font-size: 1rem;
+            line-height: 1.5;
+            position: relative;
+            animation: fadeIn 0.3s ease;
+        }
+
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+
+        .msg-user {
+            align-self: flex-end;
+            background: var(--user-bubble);
+            color: white;
+            border-bottom-right-radius: 4px;
+        }
+
+        .msg-ai {
+            align-self: flex-start;
+            background: var(--ai-bubble);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            border-bottom-left-radius: 4px;
+        }
+
+        /* Input Area */
+        .input-area {
+            padding: 20px 0 0 0;
+            display: flex;
+            gap: 12px;
+        }
+
+        input[type="text"] {
+            flex-grow: 1;
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 16px;
+            padding: 16px 20px;
+            color: white;
+            font-size: 1rem;
+            transition: all 0.3s;
+        }
+
+        input:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 4px var(--primary-glow); }
+
+        .send-btn {
+            background: var(--primary);
+            border: none;
+            width: 56px;
+            height: 56px;
+            border-radius: 16px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: 0.3s;
+        }
+
+        .send-btn:hover { transform: scale(1.05); filter: brightness(1.1); }
+
+        .chart-box { height: 200px; margin-top: 20px; }
+
+        .typing { font-size: 0.8rem; color: var(--text-dim); margin-top: 5px; display: none; }
+
+        h1 { font-size: 1.5rem; margin-bottom: 5px; }
+        .status-dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; display: inline-block; margin-right: 5px; }
+    </style>
+</head>
+<body>
+    <div class="dashboard">
+        <!-- Sidebar -->
+        <div class="sidebar">
+            <div class="glass-card">
+                <h1>IA Brain <span style="color: var(--primary)">Chat</span></h1>
+                <p style="color: var(--text-dim); font-size: 0.9rem; margin-bottom: 20px;">
+                    <span class="status-dot"></span> Mode ChatGPT activé
+                </p>
+                
+                <label style="font-size: 0.8rem; color: var(--text-dim);">Créativité (Température)</label>
+                <input type="range" id="temp" min="0.1" max="1.5" step="0.1" value="0.5" style="width: 100%; margin: 10px 0; accent-color: var(--primary);">
+                
+                <button onclick="clearChat()" style="width: 100%; background: transparent; border: 1px solid rgba(255,255,255,0.1); color: var(--text-dim); padding: 10px; border-radius: 10px; cursor: pointer; margin-top: 10px;">Effacer la conversation</button>
+            </div>
+
+            <div class="glass-card" style="flex-grow: 1;">
+                <h3 style="font-size: 1rem; margin-bottom: 15px;">Apprentissage</h3>
+                <div class="chart-box">
+                    <canvas id="lossChart"></canvas>
+                </div>
+                <div style="margin-top: 20px; font-size: 0.85rem; color: var(--text-dim);">
+                    <p>Architecture: LSTM-Chat</p>
+                    <p>Vocabulaire: Character-level</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Chat -->
+        <div class="chat-main">
+            <div class="glass-card chat-window" id="chat-window">
+                <div class="msg msg-ai">Bonjour ! Je suis ton IA entraînée localement. Comment puis-je t'aider aujourd'hui ?</div>
+            </div>
+            <div class="typing" id="typing">L'IA réfléchit...</div>
+            <div class="input-area">
+                <input type="text" id="user-input" placeholder="Posez votre question ici..." autocomplete="off">
+                <button class="send-btn" id="send-btn">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_URL = "http://localhost:8000";
+        const chatWindow = document.getElementById('chat-window');
+        const userInput = document.getElementById('user-input');
+        const sendBtn = document.getElementById('send-btn');
+        const typingIndicator = document.getElementById('typing');
+        const tempSlider = document.getElementById('temp');
+        
+        let messages = [];
+
+        function addMessage(role, content) {
+            const div = document.createElement('div');
+            div.className = `msg msg-${role === 'user' ? 'user' : 'ai'}`;
+            div.innerText = content;
+            chatWindow.appendChild(div);
+            chatWindow.scrollTop = chatWindow.scrollHeight;
+            messages.push({ role, content });
+        }
+
+        async function sendMessage() {
+            const content = userInput.value.trim();
+            if (!content) return;
+
+            userInput.value = '';
+            addMessage('user', content);
+            
+            typingIndicator.style.display = 'block';
+
+            try {
+                const response = await fetch(`${API_URL}/chat`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        messages: messages,
+                        temperature: parseFloat(tempSlider.value)
+                    })
+                });
+                
+                const data = await response.json();
+                typingIndicator.style.display = 'none';
+                
+                if (data.response) {
+                    addMessage('ai', data.response);
+                } else {
+                    addMessage('ai', "Désolé, j'ai eu un petit bug de neurones.");
+                }
+            } catch (error) {
+                typingIndicator.style.display = 'none';
+                addMessage('ai', "Le serveur ne répond pas. Est-il lancé ?");
+            }
+        }
+
+        sendBtn.onclick = sendMessage;
+        userInput.onkeypress = (e) => { if (e.key === 'Enter') sendMessage(); };
+
+        function clearChat() {
+            chatWindow.innerHTML = '<div class="msg msg-ai">Conversation effacée. Comment puis-je t' + "'" + 'aider ?</div>';
+            messages = [];
+        }
+
+        // Stats Chart
+        let lossChart = null;
+        async function fetchStats() {
+            try {
+                const res = await fetch(`${API_URL}/history`);
+                const data = await res.json();
+                if (data.history) {
+                    const ctx = document.getElementById('lossChart').getContext('2d');
+                    if (lossChart) lossChart.destroy();
+                    lossChart = new Chart(ctx, {
+                        type: 'line',
+                        data: {
+                            labels: data.history.map((_, i) => i),
+                            datasets: [{
+                                label: 'Loss',
+                                data: data.history,
+                                borderColor: '#8b5cf6',
+                                tension: 0.4,
+                                fill: true,
+                                backgroundColor: 'rgba(139, 92, 246, 0.1)',
+                                pointRadius: 0
+                            }]
+                        },
+                        options: {
+                            maintainAspectRatio: false,
+                            plugins: { legend: { display: false } },
+                            scales: { y: { display: false }, x: { display: false } }
+                        }
+                    });
+                }
+            } catch (e) {}
+        }
+
+        fetchStats();
+        setInterval(fetchStats, 10000);
+    </script>
+</body>
+</html>
