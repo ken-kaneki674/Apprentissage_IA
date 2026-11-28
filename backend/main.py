@@ -1,4 +1,6 @@
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 import numpy as np
@@ -6,7 +8,7 @@ import pickle
 import os
 from typing import List
 
-app = FastAPI()
+app = FastAPI(title="IA Brain Local API", description="Interface pour le modèle LSTM local")
 
 app.add_middleware(
     CORSMiddleware,
@@ -16,7 +18,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-MODEL_PATH = "mon_ia_numpy.pkl"
+# Résolution flexible du chemin du modèle
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+POSSIBLE_MODEL_PATHS = [
+    os.path.join(BASE_DIR, "..", "mon_ia_numpy.pkl"),
+    os.path.join(BASE_DIR, "mon_ia_numpy.pkl"),
+    "mon_ia_numpy.pkl",
+    os.path.join(os.getcwd(), "mon_ia_numpy.pkl")
+]
 
 class Message(BaseModel):
     role: str # 'user' or 'ai'
@@ -29,14 +38,21 @@ class ChatRequest(BaseModel):
 # Variables globales du modèle
 model_data = None
 
-def sigmoid(x): return 1 / (1 + np.exp(-x))
+def sigmoid(x): 
+    return 1 / (1 + np.exp(-np.clip(x, -500, 500)))
 
 def load_model():
     global model_data
-    if os.path.exists(MODEL_PATH):
-        with open(MODEL_PATH, 'rb') as f:
-            model_data = pickle.load(f)
-        return True
+    for path in POSSIBLE_MODEL_PATHS:
+        if os.path.exists(path):
+            try:
+                with open(path, 'rb') as f:
+                    model_data = pickle.load(f)
+                print(f"[OK] Modèle chargé avec succès depuis: {path}")
+                return True
+            except Exception as e:
+                print(f"[WARN] Erreur lors du chargement de {path}: {e}")
+    print("[ERROR] Fichier mon_ia_numpy.pkl introuvable dans les chemins testés.")
     return False
 
 @app.on_event("startup")
@@ -45,6 +61,9 @@ async def startup_event():
 
 def generate_response(prompt: str, temp: float = 0.5, max_len: int = 150):
     """Génère une réponse en fonction du prompt formaté"""
+    if model_data is None:
+        return "Le modèle n'est pas encore initialisé."
+        
     Wz, Wi, Wf, Wo = model_data['Wz'], model_data['Wi'], model_data['Wf'], model_data['Wo']
     Why = model_data['Why']
     bz, bi, bf, bo, by = model_data['bz'], model_data['bi'], model_data['bf'], model_data['bo'], model_data['by']
@@ -54,73 +73,98 @@ def generate_response(prompt: str, temp: float = 0.5, max_len: int = 150):
     h = np.zeros((hidden_size, 1))
     c = np.zeros((hidden_size, 1))
     
-    # 1. Alimenter le prompt pour mettre le modèle dans l'état contextuel
+    # 1. Mettre le modèle dans l'état contextuel du prompt
     for char in prompt.lower():
         if char in char_to_int:
             x = np.zeros((vocab_size, 1))
             x[char_to_int[char]] = 1
             concat = np.vstack((x, h))
             z = np.tanh(np.dot(Wz, concat) + bz)
-            i, f, o = sigmoid(np.dot(Wi, concat) + bi), sigmoid(np.dot(Wf, concat) + bf), sigmoid(np.dot(Wo, concat) + bo)
+            i = sigmoid(np.dot(Wi, concat) + bi)
+            f = sigmoid(np.dot(Wf, concat) + bf)
+            o = sigmoid(np.dot(Wo, concat) + bo)
             c = f * c + i * z
             h = o * np.tanh(c)
     
     # 2. Générer la réponse de l'IA
     generated = ""
-    last_char_ix = char_to_int[prompt[-1].lower()] if prompt[-1].lower() in char_to_int else 0
+    last_char = prompt[-1].lower() if prompt and prompt[-1].lower() in char_to_int else list(char_to_int.keys())[0]
+    last_char_ix = char_to_int[last_char]
     x = np.zeros((vocab_size, 1))
     x[last_char_ix] = 1
+    
+    temp = max(0.1, min(temp, 1.5))
     
     for t in range(max_len):
         concat = np.vstack((x, h))
         z = np.tanh(np.dot(Wz, concat) + bz)
-        i, f, o = sigmoid(np.dot(Wi, concat) + bi), sigmoid(np.dot(Wf, concat) + bf), sigmoid(np.dot(Wo, concat) + bo)
+        i = sigmoid(np.dot(Wi, concat) + bi)
+        f = sigmoid(np.dot(Wf, concat) + bf)
+        o = sigmoid(np.dot(Wo, concat) + bo)
         c = f * c + i * z
         h = o * np.tanh(c)
         
         y = np.dot(Why, h) + by
-        p = np.exp(y / temp) / np.sum(np.exp(y / temp))
+        p = np.exp((y - np.max(y)) / temp)
+        p = p / np.sum(p)
         ix = np.random.choice(range(vocab_size), p=p.ravel())
         
         char = int_to_char[ix]
-        if char == '\n' or (generated.endswith('utilisateur:')):
+        if char == '\n' or generated.endswith('utilisateur:'):
             break
         
         generated += char
         x = np.zeros((vocab_size, 1))
         x[ix] = 1
         
-    return generated.replace('utilisateur:', '').strip()
+    clean_res = generated.replace('utilisateur:', '').strip()
+    return clean_res if clean_res else "Je vous écoute, comment puis-je vous aider ?"
+
+# Servir directement le frontend HTML à la racine
+FRONTEND_DIR = os.path.join(BASE_DIR, "..", "frontend")
+if os.path.exists(FRONTEND_DIR):
+    @app.get("/")
+    async def serve_index():
+        index_file = os.path.join(FRONTEND_DIR, "index.html")
+        if os.path.exists(index_file):
+            return FileResponse(index_file)
+        return {"message": "Interface IA active. Rendez-vous sur /docs"}
 
 @app.post("/chat")
 async def chat(req: ChatRequest):
     global model_data
     if model_data is None and not load_model():
-        raise HTTPException(status_code=400, detail="Modèle non trouvé.")
+        raise HTTPException(status_code=503, detail="Modèle local en cours de chargement ou absent.")
     
-    # On formatte les derniers messages pour donner du contexte
-    # Limité aux 3 derniers messages pour ne pas saturer la petite mémoire de l'IA
     context_msgs = req.messages[-3:]
     prompt = ""
     for m in context_msgs:
         prefix = "utilisateur: " if m.role == "user" else "ia: "
         prompt += f"{prefix}{m.content} "
     
-    prompt += "ia: " # L'IA doit répondre après ça
-    
+    prompt += "ia: "
     response = generate_response(prompt, req.temperature)
     return {"response": response}
 
 @app.get("/history")
 async def get_history():
+    if model_data is None:
+        load_model()
     if model_data and 'loss_history' in model_data:
         return {"history": model_data['loss_history']}
     return {"history": []}
 
 @app.get("/status")
 async def get_status():
-    return {"status": "online", "model": model_data.get('architecture', 'Unknown') if model_data else "None"}
+    if model_data is None:
+        load_model()
+    return {
+        "status": "online", 
+        "model": model_data.get('architecture', 'LSTM-Numpy') if model_data else "None",
+        "vocab_size": model_data.get('vocab_size', 0) if model_data else 0,
+        "hidden_size": model_data.get('hidden_size', 0) if model_data else 0
+    }
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=False)
